@@ -134,23 +134,6 @@ class Room:
             consumer, self.get_capabilities(consumer)
         )
 
-    def release_main_consumer(self) -> None:
-        """DATAGEN-FORK: leave the editor seat empty for the next connection.
-
-        The current editor stays connected as an interactor and can take
-        editing back.
-        """
-        previous = self.main_consumer
-        if previous is None:
-            return
-        self.main_consumer = None
-        self.consumers[
-            previous.consumer_id
-        ].capabilities = ConsumerCapabilities.INTERACTOR
-        self._notify_consumer_capability_change(
-            previous, ConsumerCapabilities.INTERACTOR
-        )
-
     def get_capabilities(
         self, consumer: SessionConsumer
     ) -> ConsumerCapabilities:

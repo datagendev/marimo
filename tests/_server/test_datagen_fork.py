@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from marimo._config.config_schema import MarimoConfig
 from marimo._server.ai.config import AnyProviderConfig
@@ -92,6 +93,22 @@ def test_first_browser_after_open_can_edit(
         assert ready["kiosk"] is False
 
 
+def test_page_reopened_with_the_same_id_gets_its_cells(
+    client: TestClient,
+) -> None:
+    opened = _open(client, _notebook_path(client))
+    url = f"/ws?session_id={opened['sessionId']}"
+    for _ in range(2):
+        with client.websocket_connect(url, headers=AUTH_ONLY) as page:
+            ready = receive_until("kernel-ready", page)["data"]
+            assert ready["consumer_capabilities"]["edit"] is True
+    with client.websocket_connect(
+        f"{url}&cursor=999999999", headers=AUTH_ONLY
+    ) as live_page:
+        alert = receive_until("alert", live_page)["data"]
+        assert alert["title"] == "Reconnected"
+
+
 def test_takeover_by_file_lets_the_next_browser_edit(
     client: TestClient,
 ) -> None:
@@ -105,8 +122,8 @@ def test_takeover_by_file_lets_the_next_browser_edit(
             headers=token_header("fake-token"),
         )
         assert response.status_code == 200, response.text
-        demoted = receive_until("consumer-capabilities", old)["data"]
-        assert demoted["consumer_capabilities"]["edit"] is False
+        with pytest.raises(WebSocketDisconnect):
+            receive_until("never", old)
         with client.websocket_connect(
             "/ws?session_id=s_new222", headers=AUTH_ONLY
         ) as new:

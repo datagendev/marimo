@@ -26,6 +26,8 @@ class ConnectionParams:
     file_key: MarimoFileKey
     kiosk: bool
     auto_instantiate: bool
+    # DATAGEN-FORK: the page already holds this session's state.
+    has_cursor: bool = False
 
 
 @dataclass
@@ -80,6 +82,8 @@ def parse_connection_params(
         file_key=file_key,
         kiosk=kiosk,
         auto_instantiate=auto_instantiate,
+        has_cursor=app_state.query_params("cursor") is not None
+        or "Last-Event-ID" in app_state.request.headers,
     )
 
 

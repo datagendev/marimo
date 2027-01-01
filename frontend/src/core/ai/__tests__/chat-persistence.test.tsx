@@ -4,8 +4,8 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useChatPersistence } from "../chat-persistence";
-import { type ChatId, chatStateAtom } from "../state";
+import { deleteStoredChats, useChatPersistence } from "../chat-persistence";
+import { type Chat, type ChatId, chatStateAtom } from "../state";
 
 vi.mock("@/core/runtime/config", () => ({
   getRuntimeManager: () => ({
@@ -71,5 +71,41 @@ describe("useChatPersistence", () => {
       ([url, init]) => init?.method === "POST" && url.endsWith(`/chats/${ID}`),
     );
     expect(chatWrites).toEqual([]);
+  });
+
+  it("fetches the body of an open chat that is newer in the history", async () => {
+    const store = createStore();
+    store.set(chatStateAtom, {
+      chats: new Map([
+        [
+          ID,
+          {
+            id: ID,
+            title: "Sales",
+            messages: [{ ...message, id: "old" }],
+            createdAt: 1,
+            updatedAt: 1,
+          } as Chat,
+        ],
+      ]),
+      activeChatId: ID,
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    renderHook(() => useChatPersistence(), { wrapper });
+    await waitFor(() =>
+      expect(store.get(chatStateAtom).chats.get(ID)?.messages).toEqual([
+        message,
+      ]),
+    );
+  });
+
+  it("deletes chats from the stored history", async () => {
+    await deleteStoredChats([ID]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `http://runtime.test/api/chat_history/chats/${ID}`,
+      expect.objectContaining({ method: "DELETE" }),
+    );
   });
 });

@@ -121,6 +121,30 @@ async function pushActive(activeChatId: ChatId | null): Promise<void> {
   }
 }
 
+/**
+ * Delete chats from the stored history.
+ *
+ * Called from the delete buttons, and not derived from chats missing in the
+ * atom: another tab can rewrite the localStorage copy the atom follows.
+ */
+export async function deleteStoredChats(
+  chatIds: Iterable<ChatId>,
+): Promise<void> {
+  for (const chatId of chatIds) {
+    try {
+      const r = await fetch(makeUrl(`${ROUTE}/${encodeURIComponent(chatId)}`), {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (!r.ok && r.status !== 404) {
+        Logger.warn(`chat-persistence: chat DELETE ${r.status} for ${chatId}`);
+      }
+    } catch (e) {
+      Logger.warn("chat-persistence: chat delete failed", e);
+    }
+  }
+}
+
 /** Build a Chat shell from an index entry (no messages yet). */
 function indexEntryToStubChat(e: IndexEntry): Chat {
   return {
@@ -184,6 +208,8 @@ export function useChatPersistence(): void {
           const stub = indexEntryToStubChat(entry);
           pendingStubs.set(entry.id, stub);
           lastPushedSnapshot.current.set(entry.id, stub);
+          // The newer body still has to be fetched.
+          loadedFullBodies.current.delete(entry.id);
         } else {
           loadedFullBodies.current.add(entry.id);
         }
@@ -335,7 +361,10 @@ export function useChatPersistence(): void {
       let f = flushers.get(id);
       if (!f) {
         f = debounce((chat: Chat) => {
-          void pushChat(chat);
+          // A chat deleted within the delay must not be written back.
+          if (store.get(chatStateAtom).chats.has(id)) {
+            void pushChat(chat);
+          }
         }, PER_CHAT_DEBOUNCE_MS);
         flushers.set(id, f);
       }

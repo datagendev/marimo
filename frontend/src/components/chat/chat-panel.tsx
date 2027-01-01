@@ -21,7 +21,10 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import useEvent from "react-use-event-hook";
 import { Button } from "@/components/ui/button";
-import { useChatPersistence } from "@/core/ai/chat-persistence";
+import {
+  deleteStoredChats,
+  useChatPersistence,
+} from "@/core/ai/chat-persistence";
 import { replaceMessagesInChat } from "@/core/ai/chat-utils";
 import { getSupportedAttachmentTypes } from "@/core/ai/attachments";
 import { useAIConfigActions } from "@/core/ai/config";
@@ -879,6 +882,10 @@ const ChatPanelBody = () => {
     if (id === null || id === activeChatId) {
       handleNewChat();
     }
+    // DATAGEN-FORK: delete from the stored history too.
+    void deleteStoredChats(
+      id === null ? [...store.get(chatStateAtom).chats.keys()] : [id],
+    );
     setChatState((prev) => {
       const chats = new Map(prev.chats);
       if (id === null) {

@@ -147,10 +147,11 @@ class SessionConnector:
         LOGGER.debug("Reconnecting session %s", self.params.session_id)
         # In case there is a lingering connection, close it
         session.disconnect_main_consumer()
-        # DATAGEN-FORK: a session opened over HTTP has had no editor yet, so its
-        # first page needs kernel-ready and not only the "Reconnected" toast.
-        first_editor = session.connection_generation == 0
-        self.handler._reconnect_session(session, replay=first_editor)
+        # DATAGEN-FORK: DataGen gives every page the id from
+        # `/api/sessions/open`, so a known id can be a page that just loaded.
+        # That one has no cursor and needs kernel-ready to render its cells.
+        new_page = session.opened_over_http and not self.params.has_cursor
+        self.handler._reconnect_session(session, replay=new_page)
 
     def _resume_session(self, session: Session) -> None:
         """Resume a previous session."""

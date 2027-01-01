@@ -94,7 +94,9 @@ async def open_session(*, request: Request) -> JSONResponse:
     try:
         body = await request.json()
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"invalid JSON: {e}")
+        raise HTTPException(
+            status_code=400, detail=f"invalid JSON: {e}"
+        ) from e
     if not isinstance(body, dict):
         raise HTTPException(
             status_code=400, detail="body must be a JSON object"
@@ -134,6 +136,7 @@ async def open_session(*, request: Request) -> JSONResponse:
                 auto_instantiate=auto_instantiate,
                 main=False,
             )
+            session.opened_over_http = True
             # The browser that connects next resumes this session, and a
             # resume does not register or run the cells.
             session.instantiate(

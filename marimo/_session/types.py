@@ -138,6 +138,8 @@ class Session(Protocol):
     session_view: SessionView
     ttl_seconds: int
     connection_generation: int
+    # DATAGEN-FORK: started by `/api/sessions/open`, so pages are given its id.
+    opened_over_http: bool
     scratchpad_lock: asyncio.Lock
     room: Room
 

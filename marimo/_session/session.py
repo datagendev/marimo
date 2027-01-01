@@ -257,6 +257,7 @@ class SessionImpl(Session):
         self.app_file_manager.config_reader = config_manager
         self.room = Room()
         self.connection_generation = 0
+        self.opened_over_http = False
         self._kernel_manager = kernel_manager
         self._instantiated = False
         self.ttl_seconds = (

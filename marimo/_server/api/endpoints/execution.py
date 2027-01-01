@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from marimo import _loggers
 from marimo._messaging.input import InputReply
+from marimo._messaging.notification import AlertNotification
 from marimo._runtime.commands import (
     DebugCellCommand,
     HTTPRequest,
@@ -600,8 +601,20 @@ async def takeover_endpoint(
     file_key = app_state.query_params(FILE_QUERY_PARAM_KEY)
     if session_id is None and file_key:
         held = app_state.session_manager.get_session_by_file_key(file_key)
-        if held is not None:
-            held.room.release_main_consumer()
+        if held is not None and held.room.main_consumer is not None:
+            # Closed and not demoted: a demoted page that reconnects with its
+            # own id would close the page that took over.
+            held.notify(
+                AlertNotification(
+                    title="Session taken over",
+                    description="This notebook was opened in another tab.",
+                    variant="danger",
+                ),
+                from_consumer_id=None,
+            )
+            # Let the alert reach the page before its connection closes.
+            await asyncio.sleep(0.1)
+            held.disconnect_main_consumer()
         return JSONResponse(status_code=200, content={"status": "ok"})
     if session_id is None:
         LOGGER.error("Missing Marimo-Session-Id header")
