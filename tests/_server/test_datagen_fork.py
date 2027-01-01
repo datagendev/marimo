@@ -4,16 +4,22 @@
 from __future__ import annotations
 
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from marimo._ai._pydantic_ai_utils import _expand_marimo_context_part
 from marimo._config.config_schema import MarimoConfig
 from marimo._server.ai.config import AnyProviderConfig
 from marimo._server.ai.providers import get_completion_provider
-from marimo._server.chat_history_provider import FileChatHistoryProvider
+from marimo._server.chat_history_provider import (
+    FileChatHistoryProvider,
+    HttpChatHistoryProvider,
+)
 from tests._server.api.endpoints.ws_helpers import receive_until
 from tests._server.conftest import get_session_config_manager
 from tests._server.mocks import (
@@ -23,6 +29,7 @@ from tests._server.mocks import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from starlette.testclient import TestClient
@@ -194,6 +201,112 @@ def _ask(client: TestClient, stream: Any, config: dict[str, Any]) -> Any:
 
 
 @pytest.mark.requires("anthropic", "pydantic_ai")
+def lower_notebook_context(data: dict[str, Any]) -> str:
+    """The text marimo itself puts in front of a question."""
+    part = _expand_marimo_context_part(
+        {"type": "data-marimo-notebook", "data": data}
+    )
+    return str(part["text"])
+
+
+def _user(*content: dict[str, Any], **event: Any) -> dict[str, Any]:
+    message = {"role": "user", "content": list(content)}
+    return {"type": "user", "message": message, **event}
+
+
+def _assistant(*content: dict[str, Any]) -> dict[str, Any]:
+    message = {"role": "assistant", "content": list(content)}
+    return {"type": "assistant", "message": message}
+
+
+def _text(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _tool(tool_id: str) -> dict[str, Any]:
+    return {"type": "tool_use", "id": tool_id, "name": "Bash", "input": {}}
+
+
+def _result(tool_id: str, content: Any, **extra: Any) -> dict[str, Any]:
+    return {
+        "type": "tool_result",
+        "tool_use_id": tool_id,
+        "content": content,
+        **extra,
+    }
+
+
+@pytest.fixture
+def history_server() -> Iterator[tuple[str, list[Any], dict[str, Any]]]:
+    """A chat server that records request headers and serves one reply."""
+    requests: list[Any] = []
+    reply: dict[str, Any] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append(self.headers)
+            body = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests, reply
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_http_history_names_itself(
+    history_server: tuple[str, list[Any], dict[str, Any]],
+) -> None:
+    # Cloudflare answers 403 to urllib's own User-Agent, which the panel
+    # shows as an empty history.
+    url, requests, reply = history_server
+    reply["sessions"] = [{"id": "c1", "title": "Sales"}]
+    index = HttpChatHistoryProvider(url, "key").load_index("/nb.py")
+    assert [c["title"] for c in index["chats"]] == ["Sales"]
+    assert requests[0]["user-agent"].startswith("marimo/")
+    assert requests[0]["x-api-key"] == "key"
+
+
+def test_http_history_shows_what_the_user_saw(
+    history_server: tuple[str, list[Any], dict[str, Any]],
+) -> None:
+    context = lower_notebook_context({"cells": [{"code": "a\n\nb"}]})
+    url, _, reply = history_server
+    reply["events"] = [
+        _user(_text(f"{context}\n\nAdd a cell\n\nand run it")),
+        _assistant(_tool("t1"), _tool("t2"), _tool("t3")),
+        _user(_result("t1", [_text("ok")])),
+        _user(_result("t2", "boom", is_error=True)),
+        _user(_text("the text of a skill"), isMeta=True),
+        _assistant(_text("42")),
+        _user(_text(context), _text("Thanks")),
+    ]
+    chat = HttpChatHistoryProvider(url, "key").load_chat(None, "c1")
+    assert chat is not None
+    messages = [(m["role"], m["parts"]) for m in chat["messages"]]
+    assert [role for role, _ in messages] == [
+        "user",
+        "assistant",
+        "assistant",
+        "user",
+    ]
+    assert messages[0][1] == [_text("Add a cell\n\nand run it")]
+    done, failed, unfinished = messages[1][1]
+    assert (done["state"], done["output"]) == ("output-available", "ok")
+    assert (failed["state"], failed["errorText"]) == ("output-error", "boom")
+    assert unfinished["state"] == "input-available"
+    assert messages[3][1] == [_text("Thanks")]
+
+
 def test_chat_through_the_proxy_names_the_notebook_and_chat(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

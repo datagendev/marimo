@@ -22,17 +22,9 @@ The provider is selected once at import time via the
     Wasp endpoint surfaces NOTEBOOK-channel ``ConversationSession``
     rows from postgres.
 
-Scope of the v1 HTTP provider:
-  * ``load_index`` is fully wired - the popover lists postgres-backed
-    sessions filtered by notebook file. This is the main UX win.
-  * ``load_chat``, ``save_chat``, ``delete_chat``, ``set_active_chat_id``
-    are stubbed with TODO comments. Calling them today returns sensible
-    "empty / no-op" responses so the panel doesn't crash. Full
-    transcript translation (anthropic JSONL events -> marimo chat
-    messages) is tracked separately - the SDK transcript bytes live in
-    DataGen's ``NotebookAgentChatMessage`` deltas and need a careful
-    translator. Until that lands, users see thread titles in the
-    popover but clicking a past row shows an empty transcript.
+The server stores each turn itself, so the HTTP provider lists the
+chats, turns a stored transcript back into panel messages, sends the
+chat's title and deletes chats. The active chat is not stored.
 
 The endpoint surface (``/api/chat_history/chats``,
 ``/api/chat_history/chats/{chat_id}``, etc.) is unchanged - only the
@@ -44,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,8 +46,15 @@ from typing import Any
 
 from marimo import _loggers
 from marimo._server import chat_history_store as file_store
+from marimo._utils.requests import MARIMO_USER_AGENT
 
 LOGGER = _loggers.marimo_logger()
+
+# The panel puts the notebook's state in front of the user's words, as one
+# line of JSON (``_expand_marimo_context_part``). Nobody typed it.
+_NOTEBOOK_CONTEXT = re.compile(
+    r"\ANotebook context update:\n\{[^\n]*\}(?:\n\n|\Z)"
+)
 
 # Env var names (also set by DataGen's notebook sandbox boot script).
 ENV_PROVIDER = "MARIMO_CHAT_HISTORY_PROVIDER"
@@ -153,7 +153,11 @@ class HttpChatHistoryProvider(ChatHistoryProvider):
         url: str,
         body: dict[str, Any] | None = None,
     ) -> urllib.request.Request:
-        headers: dict[str, str] = {"accept": "application/json"}
+        # A proxy in front of the server can refuse urllib's own User-Agent.
+        headers: dict[str, str] = {
+            "accept": "application/json",
+            "user-agent": MARIMO_USER_AGENT,
+        }
         if self._auth_header:
             headers["x-api-key"] = self._auth_header
         data: bytes | None = None
@@ -260,10 +264,11 @@ class HttpChatHistoryProvider(ChatHistoryProvider):
           * ``{"type":"assistant","message":{role:"assistant",content:[...],
             id:"msg_..."}}`` → one UIMessage with role="assistant" and
             parts including text + tool-call entries.
-          * ``{"type":"tool_result","tool_use_id":"tu_X","content":...}``
-            → attach the result onto the matching tool-call part of the
-            most recent assistant message (by tool_use id), upgrading
-            its state to ``"output-available"``.
+          * ``{"type":"tool_result","tool_use_id":"tu_X","content":...}``,
+            as an event or as a block inside a user event → attach the
+            result onto the matching tool-call part (by tool_use id),
+            upgrading its state to ``"output-available"``, or to
+            ``"output-error"`` when ``is_error`` is set.
 
         Events to skip (marimo-fork wrappers + SDK internals not user-
         visible): ``ai-title``, ``queue-operation``, ``last-prompt``,
@@ -290,20 +295,54 @@ class HttpChatHistoryProvider(ChatHistoryProvider):
         # part's state when a matching tool_result event arrives.
         tool_call_index: dict[str, tuple[int, int]] = {}
 
+        def attach_result(
+            tool_use_id: Any, raw: Any, is_error: bool = False
+        ) -> None:
+            if tool_use_id not in tool_call_index:
+                return
+            if isinstance(raw, list):
+                out_text = "\n".join(
+                    c.get("text", "")
+                    for c in raw
+                    if isinstance(c, dict) and c.get("type") == "text"
+                )
+            else:
+                out_text = str(raw) if raw is not None else ""
+            msg_idx, part_idx = tool_call_index[tool_use_id]
+            part = ui_messages[msg_idx]["parts"][part_idx]
+            if is_error:
+                part["state"] = "output-error"
+                part["errorText"] = out_text
+            else:
+                part["state"] = "output-available"
+                part["output"] = out_text
+
         for ev in events:
             t = ev.get("type")
             if t == "user":
                 msg = ev.get("message") or {}
                 if msg.get("role") != "user":
                     continue
+                content = msg.get("content") or []
                 parts = []
-                for c in msg.get("content") or []:
-                    if isinstance(c, dict) and c.get("type") == "text":
-                        parts.append(
-                            {"type": "text", "text": c.get("text", "")}
+                for c in [content] if isinstance(content, str) else content:
+                    if isinstance(c, dict) and c.get("type") == "tool_result":
+                        attach_result(
+                            c.get("tool_use_id"),
+                            c.get("content"),
+                            c.get("is_error") is True,
                         )
+                        continue
+                    if isinstance(c, dict) and c.get("type") == "text":
+                        text = c.get("text", "")
                     elif isinstance(c, str):
-                        parts.append({"type": "text", "text": c})
+                        text = c
+                    else:
+                        continue
+                    text = _NOTEBOOK_CONTEXT.sub("", text)
+                    # ``isMeta`` text (an expanded skill) was not typed.
+                    if text and not ev.get("isMeta"):
+                        parts.append({"type": "text", "text": text})
                 if not parts:
                     continue
                 uuid = ev.get("uuid") or f"u_{len(ui_messages)}"
@@ -360,26 +399,11 @@ class HttpChatHistoryProvider(ChatHistoryProvider):
                 tool_use_id = ev.get("tool_use_id") or (
                     ev.get("message", {}) or {}
                 ).get("tool_use_id")
-                if not tool_use_id or tool_use_id not in tool_call_index:
-                    continue
-                msg_idx, part_idx = tool_call_index[tool_use_id]
-                part = ui_messages[msg_idx]["parts"][part_idx]
-                # Tool result `content` can be a string or a list of
-                # content blocks. Flatten to a string for the part's
-                # output; the chat panel can render either.
-                raw = ev.get("content") or (ev.get("message", {}) or {}).get(
-                    "content"
+                attach_result(
+                    tool_use_id,
+                    ev.get("content")
+                    or (ev.get("message", {}) or {}).get("content"),
                 )
-                if isinstance(raw, list):
-                    out_text = "\n".join(
-                        c.get("text", "")
-                        for c in raw
-                        if isinstance(c, dict) and c.get("type") == "text"
-                    )
-                else:
-                    out_text = str(raw) if raw is not None else ""
-                part["state"] = "output-available"
-                part["output"] = out_text
             # Everything else (ai-title, queue-operation, last-prompt,
             # attachment, system, ...) is filtered out: not user-visible
             # content.
