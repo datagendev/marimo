@@ -262,6 +262,7 @@ def test_endpoint_comes_from_the_environment(
     )
     client = provider.provider.client
     assert str(client.base_url).startswith(PROXY)
+    assert client.default_headers["X-Api-Key"] == "k"
     for name, value in (headers or {}).items():
         assert client.default_headers[name] == value
 

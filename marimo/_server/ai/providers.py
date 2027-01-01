@@ -1084,14 +1084,19 @@ class AnthropicProvider(PydanticProvider["PydanticAnthropic"]):
         )
 
         # DATAGEN-FORK: headers for DataGen's proxy. As upstream, the endpoint
-        # comes from ANTHROPIC_BASE_URL and not from `config.base_url`.
-        if config.extra_headers:
+        # comes from ANTHROPIC_BASE_URL and not from `config.base_url`. The
+        # proxy reads the key from X-Api-Key; anthropic 2.x only sends it as
+        # a bearer token.
+        if os.environ.get("ANTHROPIC_BASE_URL"):
             from anthropic import AsyncAnthropic
 
             return PydanticAnthropic(
                 anthropic_client=AsyncAnthropic(
                     api_key=config.api_key,
-                    default_headers=config.extra_headers,
+                    default_headers={
+                        "X-Api-Key": config.api_key,
+                        **(config.extra_headers or {}),
+                    },
                 )
             )
 
