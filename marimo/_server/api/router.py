@@ -6,6 +6,11 @@ from typing import TYPE_CHECKING
 from marimo._server.api.endpoints.ai import router as ai_router
 from marimo._server.api.endpoints.assets import router as assets_router
 from marimo._server.api.endpoints.cache import router as cache_router
+
+# DATAGEN-FORK: chat history stored with the notebook
+from marimo._server.api.endpoints.chat_history import (
+    router as chat_history_router,
+)
 from marimo._server.api.endpoints.config import router as config_router
 from marimo._server.api.endpoints.datasources import (
     router as datasources_router,
@@ -27,6 +32,11 @@ from marimo._server.api.endpoints.lsp import router as lsp_router
 from marimo._server.api.endpoints.packages import router as packages_router
 from marimo._server.api.endpoints.pair import pair_router
 from marimo._server.api.endpoints.secrets import router as secrets_router
+
+# DATAGEN-FORK: open a kernel session without a browser
+from marimo._server.api.endpoints.sessions_open import (
+    router as sessions_open_router,
+)
 from marimo._server.api.endpoints.sql import router as sql_router
 from marimo._server.api.endpoints.storage import router as storage_router
 from marimo._server.api.endpoints.terminal import router as terminal_router
@@ -82,6 +92,14 @@ def build_routes(base_url: str = "") -> list[BaseRoute]:
         packages_router, prefix="/api/packages", name="packages"
     )
     app_router.include_router(lsp_router, prefix="/api/lsp", name="lsp")
+    # DATAGEN-FORK: both must stay above the empty-prefix routers below, which
+    # match every path and do not fall through.
+    app_router.include_router(
+        chat_history_router, prefix="/api/chat_history", name="chat_history"
+    )
+    app_router.include_router(
+        sessions_open_router, prefix="/api/sessions", name="sessions_open"
+    )
     # Register before the catch-all mount shared by health, ws, and assets.
     app_router.routes.extend(editor_routes(base_url))
     app_router.include_router(health_router, name="health")

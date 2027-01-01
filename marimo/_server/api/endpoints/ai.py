@@ -1,6 +1,8 @@
 # Copyright 2026 Marimo. All rights reserved.
 from __future__ import annotations
 
+import os
+from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
 from starlette.authentication import requires
@@ -24,6 +26,7 @@ from marimo._server.ai.config import (
     get_edit_model,
     get_max_tokens,
 )
+from marimo._server.ai.ids import AiModelId
 from marimo._server.ai.mcp import MCPServerStatus, get_mcp_client
 from marimo._server.ai.model_discovery import discover_models
 from marimo._server.ai.prompts import (
@@ -70,6 +73,32 @@ LOGGER = _loggers.marimo_logger()
 
 # Router for file ai
 router = APIRouter()
+
+
+# DATAGEN-FORK: paths of DataGen's Anthropic-compatible notebook proxy. It keeps
+# the conversation itself (`claude --resume`), so it needs to know which notebook
+# and chat a request belongs to, and only needs the current turn.
+_DATAGEN_PROXY_PATHS = ("/api/notebook/anthropic", "/api/agents")
+
+
+def _uses_datagen_proxy(model: str) -> bool:
+    """Whether requests for `model` go to DataGen's proxy.
+
+    Reads ANTHROPIC_BASE_URL, which the Anthropic SDK follows, and not the
+    marimo config, which the Anthropic provider does not use for the endpoint.
+    """
+    if AiModelId.from_model(model).provider != "anthropic":
+        return False
+    base_url = os.environ.get("ANTHROPIC_BASE_URL", "")
+    return any(path in base_url for path in _DATAGEN_PROXY_PATHS)
+
+
+def _current_turn_only(messages: list[UIMessage]) -> list[UIMessage]:
+    """From the last user message on, so a tool loop in progress stays whole."""
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].get("role") == "user":
+            return messages[i:]
+    return messages
 
 
 def _missing_mcp_dependencies_message() -> str:
@@ -312,8 +341,20 @@ async def ai_chat(
     max_tokens = get_max_tokens(config)
 
     model = body.model or get_chat_model(ai_config)
+    provider_config = get_provider_config(model, config)
+    messages = body.ui_messages
+    if _uses_datagen_proxy(model):
+        # The panel keeps the id it loaded with; a resume may have changed it.
+        current_id = app_state.session_manager.get_current_session_id(session)
+        headers = {"X-Marimo-Session-Id": str(current_id or session_id)}
+        if session.app_file_manager.path:
+            headers["X-Marimo-Session-File"] = session.app_file_manager.path
+        if body.id:
+            headers["X-Marimo-Chat-Id"] = body.id
+        provider_config = replace(provider_config, extra_headers=headers)
+        messages = _current_turn_only(messages)
     provider = get_completion_provider(
-        get_provider_config(model, config),
+        provider_config,
         model=model,
         session_id=body.id or f"{session_id}:chat",
     )
@@ -336,7 +377,7 @@ async def ai_chat(
     # Full access should use our Pair MCP scoped to this notebook.
     if mode == "code_mode":
         return await provider.stream_completion_harness(
-            messages=body.ui_messages,
+            messages=messages,
             system_prompt=system_prompt,
             session=session,
             request=request,
@@ -346,7 +387,7 @@ async def ai_chat(
         )
 
     return await provider.stream_completion(
-        messages=body.ui_messages,
+        messages=messages,
         system_prompt=system_prompt,
         max_tokens=max_tokens,
         additional_tools=additional_tools,

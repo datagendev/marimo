@@ -21,6 +21,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import useEvent from "react-use-event-hook";
 import { Button } from "@/components/ui/button";
+import { useChatPersistence } from "@/core/ai/chat-persistence";
 import { replaceMessagesInChat } from "@/core/ai/chat-utils";
 import { getSupportedAttachmentTypes } from "@/core/ai/attachments";
 import { useAIConfigActions } from "@/core/ai/config";
@@ -463,6 +464,8 @@ const ChatPanel = () => {
 };
 
 const ChatPanelBody = () => {
+  // DATAGEN-FORK: keep the chat history with the notebook.
+  useChatPersistence();
   const setChatState = useSetAtom(chatStateAtom);
   const [activeChat, setActiveChat] = useAtom(activeChatAtom);
   const [pendingPrompt, setPendingPrompt] = useAtom(pendingAiPromptAtom);
@@ -776,6 +779,16 @@ const ChatPanelBody = () => {
     clearQueuedMessages();
     clearAbortState();
   }, [activeChatId, clearQueuedMessages, clearAbortState]);
+
+  // DATAGEN-FORK: `messages` above only seeds a new controller. A chat picked
+  // from the history loads its messages later, so hand them over when they land.
+  const loadedMessages = activeChat?.messages;
+  useEffect(() => {
+    if (isLoading || messages.length > 0 || !loadedMessages?.length) {
+      return;
+    }
+    setMessages(loadedMessages);
+  }, [isLoading, loadedMessages, messages.length, setMessages]);
 
   // Creating a chat keeps the draft's controller, so its turn survives.
   useEffect(() => {

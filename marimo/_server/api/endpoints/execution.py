@@ -17,6 +17,9 @@ from marimo._runtime.commands import (
     UpdateUIElementCommand,
 )
 from marimo._server.api.deps import AppState
+from marimo._server.api.endpoints.ws.ws_connection_validator import (
+    FILE_QUERY_PARAM_KEY,
+)
 from marimo._server.api.utils import (
     dispatch_control_request,
     enforce_consumer_capability,
@@ -592,6 +595,14 @@ async def takeover_endpoint(
     app_state = AppState(request)
 
     session_id = app_state.get_current_session_id()
+    # DATAGEN-FORK: DataGen frees a notebook before it opens the iframe, when
+    # there is no connection to promote. It names the file instead.
+    file_key = app_state.query_params(FILE_QUERY_PARAM_KEY)
+    if session_id is None and file_key:
+        held = app_state.session_manager.get_session_by_file_key(file_key)
+        if held is not None:
+            held.room.release_main_consumer()
+        return JSONResponse(status_code=200, content={"status": "ok"})
     if session_id is None:
         LOGGER.error("Missing Marimo-Session-Id header")
         return JSONResponse(

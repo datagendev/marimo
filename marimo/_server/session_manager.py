@@ -560,6 +560,13 @@ class SessionManager:
             file_key, resolved_path=self.resolve_file_key(file_key)
         )
 
+    def get_current_session_id(self, session: Session) -> SessionId | None:
+        """DATAGEN-FORK: the id a session is registered under right now.
+
+        Resuming rewrites the id, so a client can hold an older one.
+        """
+        return self._repository.get_session_id(session)
+
     def resolve_file_key(self, file_key: MarimoFileKey) -> str | None:
         """Best-effort canonical absolute path for a file key.
 

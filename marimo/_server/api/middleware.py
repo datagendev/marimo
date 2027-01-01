@@ -255,6 +255,10 @@ class SkewProtectionMiddleware:
         # If /api/kernel/execute, skip (agent-only endpoint)
         if request.url.path.rstrip("/").endswith("/api/kernel/execute"):
             return await self.app(scope, receive, send)
+        # DATAGEN-FORK: called by programs that never load the index page, so
+        # they have no server token. `@requires("edit")` still applies.
+        if request.url.path.rstrip("/").endswith("/api/sessions/open"):
+            return await self.app(scope, receive, send)
         # If ws, skip
         if request.url.path.startswith("/ws") or request.url.path.endswith(
             "/ws"

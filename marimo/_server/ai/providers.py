@@ -1083,6 +1083,18 @@ class AnthropicProvider(PydanticProvider["PydanticAnthropic"]):
             AnthropicProvider as PydanticAnthropic,
         )
 
+        # DATAGEN-FORK: headers for DataGen's proxy. As upstream, the endpoint
+        # comes from ANTHROPIC_BASE_URL and not from `config.base_url`.
+        if config.extra_headers:
+            from anthropic import AsyncAnthropic
+
+            return PydanticAnthropic(
+                anthropic_client=AsyncAnthropic(
+                    api_key=config.api_key,
+                    default_headers=config.extra_headers,
+                )
+            )
+
         return PydanticAnthropic(api_key=config.api_key)
 
     @override
